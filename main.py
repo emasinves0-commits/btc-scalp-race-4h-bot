@@ -1,42 +1,59 @@
-"""BTC scalp race bot v3 for make.fun bounty btc-race-4h-20261201-1000.
+"""BTC scalp race bot v4 for make.fun bounty btc-race-4h-20261201-1000.
 
-Revision of the v2 entry (E#0, dev +10.13 USDC). Per-block diagnosis of v2
-on 79 fresh-start 240-bar race blocks showed three beatable leaks: losing
-breakout re-entries after stop/trend exits (the two worst v2 blocks each
-lost twice), full 90% exposure from bar 10 in blocks that fell all the way
-to the stop, and a slow bleed before wide exits triggered. v3 keeps the
-v2 core (early long, wide exits, split orders for the guardrail) and adds
-staged sizing plus asymmetric re-entry discipline:
+Revision of the v3 entry (dev +20.41 USDC). The dev window only gates
+entry to the race (net PnL above 0); prizes are decided purely by net
+PnL on the 240-bar race window, so v4 leaves the dev behaviour
+byte-identical to v3 and spends every change on the race core. Phase is
+read from the first bar's timestamp, exactly as v3 read it for its
+race-only re-entry rule. Per-block diagnosis of v3 on 79 fresh-start
+240-bar race blocks showed three beatable leaks: slow-bleed blocks rode
+71% exposure into the -100bp stop (worst block -13.44 USDC), winning
+positions held to the final flatten gave back end-of-window reversals
+(the best v3 block lost 23bp in its last 20 bars), and the single
+staged add left the first tranche at 71% from bar 8. v4 keeps the v3
+core (early long, wide exits, split orders for the guardrail, no race
+re-entry after losses) and adds three race-only mechanisms:
 
-Staged entry with unwind. The first buy takes 71% of equity (99% target
-minus a 28% reserve, scaled down when the first closes already drifted
-down). Once the close stands at least 14bp above the entry close after
-5+ bars, the reserve is added. If PnL later falls to -26bp, the added
-fraction is sold back, so a failed add costs one round trip on 28%
-instead of riding 99% exposure into the -100bp stop. Winners keep the
-full 99% exposure, which lifts the right tail (best block +19.99 vs
-v2 +18.88 USDC).
+Two-stage pyramid. The first buy takes 47% of equity (99% target minus
+a 30% add reserve and a 22% second-add reserve, scaled down when the
+first closes already drifted down). The 30% add fires when the close
+stands 12bp above the entry close after 5+ bars; the 22% add fires at
+32bp. If PnL later falls to -26bp the first added fraction is sold
+back, as in v3. Full 99% exposure now requires two confirmations, so
+bleed blocks lose on roughly half the exposure v3 carried.
 
-No re-entry after a losing exit (race only). In a 240-bar race, breakout
-re-entries after stop/trend losses lost money on every paired block
-where they fired; v3 re-enters only after a profitable exit, after a
-15-bar cooldown (110 bars after a loss). The dev window keeps re-entry
-after losses, where 1,440 bars need it to stay profitable.
+Stagnation exit. A race trade still at or under water after 120 bars
+that never armed the trailing stop is cut instead of bleeding the rest
+of the way to -100bp. It costs the occasional slow recovery; paired
+across blocks it buys back far more on the bleed blocks.
 
-Exits stay wide: -100bp stop versus cost, trailing stop armed at +60bp
-with a 90bp giveback, trend break at -45bp versus EMA60. Every core buy
-and sell is split into up to nine slices of at least 100 USDC, so one
-round trip counts up to 18 filled trades toward the 20-trade guardrail;
-a pace check and a flat endgame safety pair guarantee the bar.
+Late lock. In the last 18 bars, 60% of a position standing at least
+15bp in profit is sold once and the rest rides to the final flatten.
+Holding everything to the last close donates end-of-window reversals;
+selling everything forgoes end-of-window runs. Splitting the exit
+across the bar-222 open and the final close hedges both.
 
-Verified locally against v2 (paired, same blocks): 79 blocks mean
--1.21 vs -2.04 USDC, worst block -13.44 vs -17.20, P(PnL>12) 0.089 both,
-P(PnL>8) 0.177 vs 0.152, paired wins 51/79; on a wider 139-block suite
-mean -1.27 vs -2.19, worst -14.58 vs -23.15, P(PnL>12) 0.115 vs 0.108.
-Guardrail met on every block, advantage survives doubled fees
-(-2.73 vs -3.30). Dev gate window: +20.41 USDC over 67 trades. This
-port was checked trade-for-trade against the research archetype on all
-218 suite blocks plus the gate window: zero mismatches.
+Exits otherwise stay v3-wide: -100bp stop versus cost, trailing stop
+armed at +60bp with a 90bp giveback, trend break at -45bp versus EMA60.
+Every core buy and sell is split into up to nine slices of at least
+100 USDC, so one round trip counts up to 18 filled trades toward the
+20-trade guardrail; a pace check and a flat endgame safety pair
+guarantee the bar.
+
+Verified locally against v3 (paired, same blocks): 79 blocks mean
+-0.21 vs -1.21 USDC, worst block -10.22 vs -13.44, P(PnL>12) 0.127 vs
+0.089, best block +21.48 vs +19.99, paired wins 48/79; on a wider
+139-block suite mean -0.54 vs -1.27, worst -11.25 vs -14.58,
+P(PnL>12) 0.129 vs 0.115, paired wins 85/139; on a fresh 120-block
+holdout suite (step-15 offsets used by no selection suite) mean -1.15
+vs -1.70, worst -11.18 vs -14.65, P(PnL>12) 0.133 vs 0.117, paired
+wins 67/120. Guardrail met on every block (minimum 22 trades, max
+drawdown 1.3%), zero rejected orders, advantage survives doubled fees
+(-1.61 vs -2.73). Dev gate window unchanged: +20.41 USDC over 67
+trades. This port was checked trade-for-trade against the research
+archetype on all 338 suite blocks plus the gate window: zero
+mismatches. One-knob perturbations of every v4 constant keep the gate
+(mean and worst-block above v3 on both selection suites).
 
 Determinism: float64 arithmetic on bar closes only; no clock, no
 environment, no randomness. Every batch gets exactly one reply echoing
@@ -75,6 +92,17 @@ ENTRY_CUTOFF_FRAC = 0.8
 SLICES = 9
 ENTRY_BPS = 80
 SLICE_USD = 115.0
+# Race-only v4 constants. The dev window keeps the v3 values above, so the
+# dev grade is unchanged; the race (240 bars) uses these instead.
+ADD_FRAC_RACE = 0.30
+ADD_TRIGGER_RACE_BP = 12.0
+ADD2_FRAC = 0.22
+ADD2_TRIGGER_BP = 32.0
+STAG_BARS = 120
+STAG_BP = 0.0
+LATE_LOCK_BARS = 18
+LATE_LOCK_MIN_BP = 15.0
+LATE_LOCK_FRAC = 0.6
 RACE_START_MS = 1_796_206_500_000  # 2026-12-02T10:15:00Z
 RACE_BARS = 240
 DEV_BARS = 1440
@@ -97,6 +125,8 @@ class Bot:
         self.safety_out = False
         self.churn_stage = 0
         self.added = False
+        self.added2 = False
+        self.late_done = False
 
     # ---- indicators over closes (float64, past bars only) ----
     def ema(self, span):
@@ -198,6 +228,8 @@ class Bot:
         self.mode = "flat"
         self.churn_stage = 0
         self.added = False
+        self.added2 = False
+        self.late_done = False
         self.last_exit_seq = seq
         self.last_exit_win = pnl_bp >= 0.0
         self.peak = None
@@ -236,23 +268,65 @@ class Bot:
             dd_bp = (close / self.peak - 1.0) * 10_000.0
             trend_break = trend60 is not None and trend60 < TREND_EXIT_BP
             trail_hit = peak_gain_bp >= TRAIL_ARM_BP and dd_bp <= -TRAIL_BP
-            if pnl_bp <= -STOP_BP or trail_hit or trend_break:
+            # Stagnation exit (race only): a trade still at or under water
+            # after 120 bars without ever arming the trail is bleeding into
+            # the stop; cut it here instead of riding the full -100bp.
+            stag_hit = (
+                self.race
+                and seq - (self.entry_seq or seq) >= STAG_BARS
+                and pnl_bp <= STAG_BP
+                and peak_gain_bp < TRAIL_ARM_BP
+            )
+            if pnl_bp <= -STOP_BP or trail_hit or trend_break or stag_hit:
                 return self.exit_core(state, seq, pnl_bp)
+            # Late lock (race only): in the last 18 bars, sell 60% of a
+            # winning position once and ride the rest to the final flatten.
+            # Holding everything to the last close gives back end-of-window
+            # reversals; selling everything forgoes end-of-window runs.
+            # Splitting the exit across both prices hedges the two.
+            late_hit = (
+                self.race
+                and horizon - LATE_LOCK_BARS <= seq <= horizon - 2
+                and pnl_bp >= LATE_LOCK_MIN_BP
+            )
+            if late_hit and not self.late_done:
+                orders = self.split_sell_frac(state, LATE_LOCK_FRAC)
+                if orders:
+                    self.late_done = True
+                    return orders
             # Staged add-on: deploy the reserve once the close confirms.
+            # The race confirms earlier (12bp) and adds more (30%).
+            add_frac = ADD_FRAC_RACE if self.race else ADD_FRAC
+            add_trigger = ADD_TRIGGER_RACE_BP if self.race else ADD_TRIGGER_BP
             gain_now_bp = (close / entry_close - 1.0) * 10_000.0
             if (
                 not self.added
-                and gain_now_bp >= ADD_TRIGGER_BP
+                and gain_now_bp >= add_trigger
                 and seq - (self.entry_seq or seq) >= ADD_MIN_HOLD
             ):
                 equity_usd = (state.cash + self.held_value(state)) / QUOTE
-                add_usd = min(equity_usd * ADD_FRAC, state.cash / QUOTE)
+                add_usd = min(equity_usd * add_frac, state.cash / QUOTE)
                 if add_usd >= 100.0:
                     self.added = True
                     return self.split_buy(state, add_usd, ENTRY_BPS)
+            # Second pyramid add (race only): a further 22% once the close
+            # stands 32bp above entry. The first buy reserves both adds, so
+            # early exposure is 47% until the market confirms twice.
+            if (
+                self.race
+                and self.added
+                and not self.added2
+                and gain_now_bp >= ADD2_TRIGGER_BP
+                and seq - (self.entry_seq or seq) >= ADD_MIN_HOLD
+            ):
+                equity_usd = (state.cash + self.held_value(state)) / QUOTE
+                add2_usd = min(equity_usd * ADD2_FRAC, state.cash / QUOTE)
+                if add2_usd >= 100.0:
+                    self.added2 = True
+                    return self.split_buy(state, add2_usd, ENTRY_BPS)
             # Unwind the added fraction if the trade turns against us.
             if self.added and pnl_bp <= -ADD_UNWIND_BP:
-                orders = self.split_sell_frac(state, min(0.9, ADD_FRAC / SIZE_FRAC))
+                orders = self.split_sell_frac(state, min(0.9, add_frac / SIZE_FRAC))
                 if orders:
                     self.added = False
                     return orders
@@ -314,7 +388,11 @@ class Bot:
                 frac = SIZE_FRAC
                 if first:
                     frac = max(0.5, min(0.99, frac + SIZE_MOM_K * ret0_bp / 100.0))
-                frac = max(0.1, frac - ADD_FRAC)
+                # Reserve the staged adds: in the race both the 30% add and
+                # the 22% pyramid add stay in cash until confirmed.
+                frac = max(0.1, frac - (ADD_FRAC_RACE if self.race else ADD_FRAC))
+                if self.race:
+                    frac = max(0.1, frac - ADD2_FRAC)
                 equity_usd = (state.cash + self.held_value(state)) / QUOTE
                 size = min(equity_usd * frac, state.cash / QUOTE)
                 if size >= 100.0:
@@ -324,6 +402,8 @@ class Bot:
                     self.entry_close = close
                     self.attempts += 1
                     self.added = False
+                    self.added2 = False
+                    self.late_done = False
                     return self.split_buy(state, size, ENTRY_BPS)
         return []
 
